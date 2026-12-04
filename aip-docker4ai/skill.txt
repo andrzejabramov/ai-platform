@@ -1,0 +1,320 @@
+Сводная выжимка по проекту (Части 1–3, дедуплицировано)
+1. Проект и роли
+Проект: AI-ассистент для Todoist (ДЗ по проектированию AI-агентов) + инфраструктурная оболочка вокруг него.
+
+Роли:
+
+Пользователь — оркестратор (промптами ставит задачи DeepSeek, запускает команды на хосте, работает с браузером/DevTools, собирает bundle).
+
+Claude (я) — архитектор инфраструктуры верхнего уровня: формирую промпты, проверяю, даю roadmap, строю критичные сервисы (infra-proxy, audit-logger) вручную.
+
+DeepSeek Harness — исполнитель: пишет код в примонтированной папке проекта, но не может пересобирать контейнеры, работать с браузером/DevTools, выполнять docker compose logs/curl на хосте (изолированная сеть, sandbox workspace-write, bash заблокирован).
+
+Режим работы: код-ревью + исправление логики, вёрстку не трогаем.
+
+2. Архитектура ai_assistant (ДЗ №1)
+text
+frontend (Vite :5173) ──HTTP──▶ backend (:8000) ──▶ secrets-proxy ──▶ Todoist/Polza
+DeepSeek Harness доступен на 127.0.0.1:3080, провайдер Polza, модель DeepSeek 4 Flash, баланс 90 руб.
+
+Workspace монтируется как /workspace/ai_assistant (не /workspace).
+
+Бэкенд (готов к ДЗ №1, кроме стриминга)
+Base URL: http://127.0.0.1:8000. CORS: localhost:5173, 127.0.0.1:5173, localhost:3000, 127.0.0.1:3000.
+
+Метод	Путь	Назначение
+GET	/health	health-check
+GET/POST	/api/chats/	список / создать чат
+PATCH/DELETE	/api/chats/{id}	переименовать / удалить
+GET	/api/chats/{id}/messages/	история сообщений
+POST	/api/chats/{id}/messages/	добавить сообщение вручную
+POST	/api/chats/{id}/agent	главный — чат с агентом
+GET/POST	/api/settings	настройки (маскированные)
+Сделано: Баг 1 (фантомные сообщения) — транзакция; Баг 2 (галлюцинация дат) — INSTRUCTIONS + docstring; env-режим; /api/settings с маскированием и managed_by; структурированные tool_calls; скилл docs/skills/backend.skill.md; дайджест docs/digest-frontend-handoff.md.
+
+Известные ограничения бэкенда (влияют на UI):
+
+Нет стриминга — ответ целиком через 2–5 сек → нужен спиннер/скелетон.
+
+Нет GET /api/tasks — задачи только через агента (POST /agent) или парсингом tool_calls.
+
+call_id у result часто null — сопоставлять call/result по порядку.
+
+Нет каскадного удаления (DELETE чата не удаляет сообщения).
+
+admin_password="3333" — на фронт не влияет.
+
+Формат tool_calls в ответе /agent:
+
+json
+// Call
+{"type":"call","call_id":"chatcmpl-tool-...","name":"create_task","arguments":{...}}
+// Result
+{"type":"result","call_id":null,"output":{"status":"success","task_id":"...","content":"..."}}
+Типы инструментов: create_task, update_task, complete_task, delete_task, get_tasks, get_tasks_due_this_week.
+
+Требования ДЗ №1 к фронтенду
+Левая (20%) — меню: «Задачи», «Уведомления», «Настройки» (+ места под ДЗ №2/№3: Документы, Совещания, Предлагаемые задачи, Telegram).
+
+Центр (25%) — чат с агентом: ввод + отправка, пузыри user/assistant, индикатор «печатает…» (обязательно), опционально блок «действия агента» из tool_calls.
+
+Правая (55%) — список задач: название, срок, приоритет, статус.
+
+Настройки (п.4): форма mcp_url, mcp_token, todoist_api_token, polza_api_key + «Сохранить». Логика по managed_by: "proxy" → read-only + бейдж «управляется через secrets-proxy», кнопка disabled/скрыта; "env" → редактируемо. Токены только в маске.
+
+Что сделал DeepSeek по фронтенду (код получен и проверен)
+frontend/src/types/index.ts (новый) — типы: Chat, Message, ToolCall, ToolResult, ToolEvent, AgentResponse, AgentSettings, SettingsUpdatePayload, Task и др. Зеркало Pydantic-схем.
+
+frontend/src/vite-env.d.ts (новый) — типизация import.meta.env.VITE_API_BASE.
+
+frontend/src/services/api.ts (обновлён) — API_BASE = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8000"; добавлены getMessages, sendToAgent, getSettings, updateSettings; класс ApiError; обработка detail FastAPI (строка и 422-массив).
+
+frontend/src/services/toolCalls.ts (новый) — pairToolCalls (связывание call/result по call_id, фолбэк FIFO по порядку), extractTaskChanges (get_tasks → replace; create/update_task → upsert; complete/delete_task → remove при status:"success"), applyTaskChanges.
+
+frontend/src/components/Settings.tsx (новый) — загрузка getSettings, логика managed_by (proxy → readOnly + скрытая кнопка), маскирование через onFocus/onBlur, отправка только изменённых полей.
+
+frontend/src/components/TasksPanel.tsx (новый) — список задач с content, description, due, priority (цветные точки: 1 серый, 2 primary, 3 accent, 4 красный).
+
+frontend/src/App.tsx (обновлён) — навигация activeView: 'chats'|'tasks'|'notifications'|'settings' через NAV_ITEMS; вся чат-логика сохранена (AbortController, гонки, локальные ревизии, автоскролл); задачи обновляются через applyTaskChanges после ответа агента.
+
+Результаты тестирования (проблемы)
+Правая колонка не обновляется визуально — при activeView="chats" справа заглушка «Рабочая область…». Нужно переключаться на «✅ Задачи». Но после переключения задачи всё равно не появились — проблема глубже (см. п.2).
+
+Агент «галлюцинирует успех» — говорит «Готово! Создал задачу», но в реальном Todoist задачи нет. При последующих запросах: «задача не найдена», «список пуст». Гипотеза: tool-вызовы падают (ошибка токена Todoist / недоступность MCP / ошибка сети), а LLM игнорирует status:"error" и рапортует об успехе.
+
+Не проверено (нужна диагностика):
+
+Реальный ответ tool_calls в консоли браузера (console.log DEBUG RAW TOOL CALLS).
+
+Логи бэкенда (docker compose logs --tail=100 backend) — искать 401/403/500, ошибки Todoist/MCP.
+
+Настройки через curl /api/settings — заполнен ли todoist_api_token, корректен ли mcp_url, значение managed_by.
+
+3. Инфраструктура: стратегия и решения
+Смена стратегии (ключевое)
+Отменён моно-репо со всеми сервисами сразу. Утверждена Вариант B: bundle-repo — отдельные репозитории сервисов + 5-й репо ai-platform-bundle только для orchestration.
+
+Компонент	Кто создаёт	Почему
+docker4ai	Уже готов	Не трогаем
+secret-proxy	Уже готов	Не трогаем
+infra-proxy	🧑‍💻 Вручную (Claude)	Критическая безопасность, нужен контроль
+audit-logger	🧑‍💻 Вручную (Claude)	Комплаенс, целостность данных
+Проекты-потребители (ai_assistant и будущие)	🤖 DeepSeek Harness	Использует готовый паттерн
+Обоснование B (vs A/C/D):
+
+A. Monorepo — минусы: смешение lifecycle, blast radius, нельзя версионировать независимо, нельзя продавать по отдельности.
+
+B. Bundle-repo — плюсы: независимое версионирование, клиент может купить часть, атомарность контрактов через OpenAPI. Выбран.
+
+C. Docker all-in-one — потеря микросервисных преимуществ, неприемлемо для коммерции.
+
+D. Helm — избыточно для Docker Compose.
+
+Паттерн ejection: проект с дня 1 умеет работать в двух режимах — managed (через прокси, managed_by: "proxy") и standalone (через локальные .env, managed_by: "env"). Основа заложена в ai_assistant. eject.sh <project>: (1) выгружает секреты из secret-proxy в .env проекта, (2) переключает SECRETS_SOURCE=env, (3) генерирует docker-compose.standalone.yml, (4) отключает проект от bundle (detach). После eject: docker compose -f docker-compose.standalone.yml up.
+
+Порядок работ: bundle → подключить infra-proxy/audit-logger → подключить ai_assistant → attach/разработка/eject → автономная работа → доделать ДЗ №1.
+
+Пути: все в /Users/andrejabramov/Desktop/projects/ (docker4ai, secrets-proxy, infra-proxy, audit-logger, ai_assistant, ai-platform-bundle).
+
+Зафиксированные решения
+Решение	Статус
+Архитектура: 3 контейнера (docker4ai + secret-proxy + infra-proxy) + audit-logger	✅
+Аудит: файл JSON → миграция на PostgreSQL	✅
+docker rm — только с подтверждением (confirm=true)	✅
+docker exec — разрешить с логированием	✅
+Доступ вне стека (чужие контейнеры) — запретить	✅
+Моно-репо для инфраструктурных сервисов (собирает пользователь позже)	✅
+Риски делегирования infra-proxy DeepSeek (зафиксировано): безопасность (edge cases политик), непонимание контекста угроз, невозможность верификации (нет bash/Docker), стоимость токенов на 10–20 итераций, ответственность за уязвимости в коммерческих проектах.
+
+4. infra-proxy
+API (утверждён)
+POST /containers/{name}/build — пересобрать
+
+POST /containers/{name}/restart — перезапустить
+
+GET /containers/{name}/logs — логи
+
+POST /network/curl — HTTP-запросы (whitelist хостов)
+
+POST /containers/{name}/exec — выполнить команду (с подтверждением, логируется)
+
+GET /health — статус сервисов
+
+DELETE /containers/{name}?confirm=true — удаление (только с подтверждением)
+
+GET /audit/events — чтение аудит-логов (проксирует в audit-logger)
+
+Структура (создана на хосте)
+text
+infra-proxy/
+├── app/{main.py,__init__.py,policies.py,audit.py,docker_client.py,dependencies.py}
+├── app/api/{__init__.py,containers.py,logs.py,network.py,audit.py}
+├── tests/{__init__.py,test_containers.py,test_policies.py,test_audit.py}
+├── docs/{API.md,SECURITY.md}
+├── Dockerfile, docker-compose.yml, .env.example, requirements.txt, .gitignore, README.md
+Проблема zsh: скрипт с #!/bin/bash падал (zsh: event not found: /bin/bash) — решение: запускать через bash script.sh или shebang #!/usr/bin/env bash.
+
+Наполненные файлы (код получен полностью)
+app/policies.py — ядро безопасности. Whitelist операций (Operation enum: build/restart/logs/curl/exec/rm/stop/start/health), whitelist контейнеров (INFRA_ALLOWED_CONTAINERS), destructive operations (rm, stop) требуют confirm=true, sliding-window rate limiter (60/мин, потокобезопасный). Исключения: OperationNotAllowedError, ContainerNotAllowedError, ConfirmationRequiredError, RateLimitExceededError. Настройки через PolicySettings (env prefix INFRA_).
+
+app/audit.py — клиент отправки событий в audit-logger. ContextVar для correlation_id; graceful degradation (при недоступности — локальный лог, сервис не падает); fire-and-forget через loop.create_task; Pydantic-модели AuditEvent (EventType: request/docker_operation/policy_violation/error; EventStatus: success/failure/denied); контекстные менеджеры AuditTracker/_EventTracker. Настройки AuditSettings (INFRA_AUDIT_LOGGER_URL, таймаут 1000мс, fallback).
+
+app/docker_client.py — единственная точка работы с Docker SDK. Каждый метод: check_operation → check_container → check_rate_limit → audit tracker. Методы: build (через subprocess docker compose build, таймаут 300с), restart, logs (tail/since), exec_command (whitelist команд НЕ сделан — осознанный риск MVP), rm (с confirm), list_containers (только из разрешённого стека), health. Результаты — dataclass'ы: BuildResult, RestartResult, LogsResult, ExecResult, ContainerInfo. Исключения: ContainerNotFoundError, DockerOperationError.
+
+app/api/containers.py — endpoints: build, restart, logs, exec, rm (DELETE ?confirm=true), list. Pydantic request/response модели. Централизованная обработка ошибок _handle_policy_error / _handle_docker_error → HTTP-статусы (403 операция/контейнер, 400 confirm, 404 not found, 429 rate limit, 500 docker).
+
+app/api/logs.py — GET /audit/events (проксирует в audit-logger, graceful degradation), GET /audit/events/stats.
+
+app/api/network.py — POST /network/curl с whitelist хостов (backend, frontend, secret-proxy, audit-logger, localhost, 127.0.0.1, приватные IP 172.*/10.*/192.168.*); GET /network/health/{service}.
+
+app/api/__init__.py — сборка роутеров в api_router с prefix /api/v1.
+
+app/dependencies.py — singleton'ы get_policy, get_audit_client, get_docker_client; shutdown() для закрытия ресурсов.
+
+app/main.py — FastAPI app, lifespan (startup/shutdown), CORS, audit_middleware (correlation_id + событие на каждый запрос), глобальный обработчик PolicyError, /health (включая статус Docker), /, регистрация api_router.
+
+app/__init__.py — __version__ = "0.1.0".
+
+Dockerfile — python:3.12-slim + Docker CLI (docker-ce-cli, docker-compose-plugin), non-root user infra, healthcheck, порт 8001.
+
+docker-compose.yml — сервис infra-proxy, mount Docker socket :ro, env-переменные, сеть infra-network, healthcheck.
+
+tests/test_policies.py — тесты операций, контейнеров, confirm, rate limit (в т.ч. разные клиенты), пустой whitelist.
+
+tests/test_audit.py — тесты correlation_id, AuditEvent, отправки (mock), graceful timeout, tracker.
+
+tests/test_containers.py — тесты endpoints через TestClient + mock DockerClient: build success, container not allowed (403), logs, rm без confirm (400), rm с confirm.
+
+docs/API.md — полная документация API (base URL, endpoints, request/response, error codes).
+
+docs/SECURITY.md — не получен контент (оборвался на заголовке).
+
+Технические детали и ограничения (MVP)
+Не сделано намеренно: нет валидации/whitelist аргументов exec; нет persistence rate limiter (Redis); нет батчинга/retry аудита; нет метрик Prometheus; нет фильтрации чувствительных данных в логах exec.
+
+build через subprocess (docker compose build) — docker-py не умеет compose; единственное место выхода за SDK.
+
+app/api/audit.py в infra-proxy не нужен (endpoint аудита — в audit-logger); пометить на удаление.
+
+Env-переменные infra-proxy: INFRA_PROXY_PORT=8001, INFRA_ALLOWED_CONTAINERS, INFRA_ALLOWED_OPERATIONS, INFRA_AUDIT_LOGGER_URL, INFRA_RATE_LIMIT, INFRA_RATE_WINDOW_SECONDS, INFRA_AUDIT_TIMEOUT_MS, INFRA_AUDIT_FALLBACK_TO_LOG, DOCKER_SOCKET_PATH.
+
+Порт audit-logger: 8002.
+
+5. audit-logger (Phase 1: файловый backend)
+Структура:
+
+text
+audit-logger/
+├── app/{__init__.py, main.py, models.py, storage/{__init__.py, file_backend.py}}
+├── tests/{__init__.py, test_file_backend.py}
+├── docs/API.md
+├── logs/ (runtime)
+├── Dockerfile, docker-compose.yml, .env.example, requirements.txt, .gitignore, README.md
+Проблемы zsh: heredoc зависал (dquote>, heredoc>), символы */__ искажались при копировании. Решение: оборачивать всё в setup.sh и запускать через bash setup.sh.
+
+Наполненные файлы (код получен полностью):
+
+app/models.py — Pydantic-модели, идентичные infra-proxy для консистентности: EventType (request/docker_operation/policy_violation/error), EventStatus (success/failure/denied), AuditEvent (timestamp, correlation_id, client_id, status, operation, container, endpoint, method, duration_ms, error_code/message, details), AuditEventResponse, HealthResponse.
+
+app/storage/file_backend.py — FileBackend + StorageSettings (env prefix AUDIT_: log_file_path, max_bytes 10MB, backup_count 5). JSONL-формат (одна JSON-строка на событие). Ротация по размеру (audit.jsonl → .1 → .2…, старый удаляется), threading.Lock, save_event, get_events (фильтры + пагинация, сортировка от новых к старым), get_stats.
+
+app/main.py — FastAPI: POST /events (201), GET /events (фильтры: since/event_type/operation/container/status/limit/offset), GET /events/stats, GET /health, GET /; CORS; lifespan; singleton get_backend().
+
+app/__init__.py, app/storage/__init__.py.
+
+Dockerfile — python:3.12-slim, non-root audit, mkdir logs, healthcheck (порт 8002).
+
+docker-compose.yml — volume ./logs:/app/logs, env-переменные, healthcheck.
+
+docs/API.md — полная документация.
+
+tests/test_file_backend.py — save/read, фильтр по типу, пагинация, ротация, stats.
+
+Статус: audit-logger закоммичен и запушен в GitHub (git@github.com:andrzejabramov/audit-logger.git).
+
+6. Разведка существующей инфраструктуры
+Сеть ai_stack уже существует (external, bridge) — пользователь уже использует паттерн external-сети. В ней: ai_assistant-backend-1, secrets-proxy.
+
+docker4ai (/Users/.../docker4ai/docker-compose.yml):
+
+yaml
+services:
+  dsh:
+    image: smanx/deepseek-harness:devtools-min-0.2.2-rc.5
+    container_name: dsh
+    ports: ["127.0.0.1:3080:3080"]
+    volumes: [dsh-data:/root/.dsh, /Users/.../ai_assistant:/workspace/ai_assistant]
+    environment: [DSH_TRUSTED_HOSTS=localhost:3080,127.0.0.1:3080]
+volumes: {dsh-data:}
+Workspace монтируется как /workspace/ai_assistant.
+
+secrets-proxy (/Users/.../secrets-proxy/docker-compose.yml):
+
+yaml
+services:
+  secrets-proxy:
+    build: .
+    image: secrets-proxy:dev
+    container_name: secrets-proxy
+    ports: ["127.0.0.1:8090:8080"]
+    environment: [PROXY_LISTEN_PORT=8080, PROXY_KEY, TODOIST_API_TOKEN, MCP_TOKEN, POLZA_API_KEY, LOG_LEVEL, UPSTREAMS_FILE=/app/upstreams.yaml]
+    volumes: [./upstreams.yaml:/app/upstreams.yaml:ro]
+    networks: [ai_stack]
+networks: {ai_stack: {external: true, name: ai_stack}}
+upstreams.yaml (secret-proxy) — безопасная маршрутизация с whitelist методов/путей (защита от SSRF), инъекция токенов через env, log_body: false:
+
+todoist → https://api.todoist.com, Bearer ${TODOIST_API_TOKEN}, методы GET/POST/PUT/PATCH/DELETE, пути /api/v1/*, /rest/v2/*
+
+mcp → https://ai-api.neural-university.ru, Bearer ${MCP_TOKEN}, GET/POST, пути /mcp, /mcp/*
+
+polza → https://polza.ai, Bearer ${POLZA_API_KEY}, GET/POST, пути /api/v1/chat/completions, /api/v1/models
+
+7. ai-platform-bundle
+Структура: docker-compose.yml, .env.example/.env, overrides/ai-assistant.yml, scripts/{attach-project.sh, detach-project.sh}, docs/, logs/.
+
+docker-compose.yml (базовый, 4 сервиса, external network ai_stack):
+
+docker4ai — image smanx/deepseek-harness:devtools-min-0.2.2-rc.5, container dsh, порт 3080, volume dsh-data, network ai_stack.
+
+secret-proxy — build: ../secret-proxy, image secrets-proxy:dev, порт 8090, env из bundle .env, volume ../secret-proxy/upstreams.yaml:ro.
+
+infra-proxy — build: ../infra-proxy, image infra-proxy:dev, порт 8001, mount /var/run/docker.sock:ro, depends_on: audit-logger.
+
+audit-logger — build: ../audit-logger, image audit-logger:dev, порт 8002, volume ./logs:/app/logs.
+
+overrides/ai-assistant.yml: docker4ai получает ../ai_assistant:/workspace/ai_assistant:rw; infra-proxy получает INFRA_ALLOWED_CONTAINERS=ai-assistant-backend,ai-assistant-frontend,ai-assistant-db; добавляются сервисы ai-assistant-backend и ai-assistant-frontend (порт 5173) в network ai_stack.
+
+attach-project.sh: docker compose -f docker-compose.yml -f overrides/$PROJECT.yml up -d --build.
+detach-project.sh: то же с down.
+
+8. Запуск bundle и текущий блокер
+Первый запуск: конфликт имён — dsh уже был запущен ранее (старые контейнеры dsh, ai_assistant-backend-1, ai_assistant-frontend-1, secrets-proxy). Решение: docker rm -f старых.
+
+Второй запуск: infra-proxy упал с exec: "uvicorn": executable file not found in $PATH. Причина: requirements.txt в infra-proxy оказался пустым (не записался при генерации). ai-assistant-backend/frontend остались в статусе Created, т.к. depends_on: infra-proxy не поднялся.
+
+Текущее состояние (на конец Части 3): все 6 контейнеров bundle в статусе Created (не Up), docker logs пустые (контейнеры не стартовали). Пользователь запустил docker compose up в интерактивном режиме, но нажал Ctrl+C слишком рано — ошибки запуска не зафиксированы.
+
+План диагностики:
+
+docker rm -f всех Created-контейнеров bundle.
+
+Проверить/заполнить requirements.txt в infra-proxy (и audit-logger) — команда cat > ... << 'EOF' с 7 зависимостями.
+
+docker compose up без -d, подождать 60 секунд (не прерывать!), увидеть ошибки.
+
+Прислать последние 50–100 строк вывода для диагностики.
+
+Ожидаемые причины, которые ищем: ImportError/ModuleNotFoundError, PermissionError (Docker socket + non-root), конфликты портов/имён.
+
+9. Открытые вопросы и следующие шаги
+Блокер A — bundle-стек не стартует: пустой requirements.txt в infra-proxy → uvicorn не найден. Нужно заполнить зависимости и пересобрать без кэша, затем диагностировать оставшиеся ошибки.
+
+Блокер B — ДЗ №1, «галлюцинация успеха» агента: задачи не создаются в Todoist. Нужна диагностика: (1) DEBUG RAW TOOL CALLS из консоли браузера, (2) логи бэкенда, (3) вывод curl /api/settings.
+
+Не получен контент docs/SECURITY.md (оборвался на заголовке).
+
+Порядок дальнейших работ: доделать bundle (запуск) → интеграция infra-proxy/audit-logger → подключить ai_assistant → attach/разработка/eject → автономная работа → доделать ДЗ №1 (диагностика галлюцинации агента).
+
+Суммарное сжатие: исходные ~135 КБ → сводная выжимка ~11 КБ. Убраны полные листинги кода (зафиксированы как «получены»), повторяющиеся рассуждения о ролях, диалоговые «отлично/готово». Сохранены все архитектурные решения, API-контракты, env-переменные, конфиги, статусы и открытые вопросы.
+
+

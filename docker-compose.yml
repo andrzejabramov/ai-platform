@@ -1,0 +1,84 @@
+services:
+  # 1. AI Агент (DeepSeek Harness)
+  docker4ai:
+    image: smanx/deepseek-harness:devtools-min-0.2.2-rc.5
+    container_name: dsh
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3080:3080"
+    volumes:
+      - dsh-data:/root/.dsh
+      # Конкретный workspace будет подключен через override-файл проекта
+    environment:
+      - DSH_TRUSTED_HOSTS=localhost:3080,127.0.0.1:3080
+    networks:
+      - ai_stack
+
+  # 2. Прокси для секретов (собирается из соседней папки)
+  secret-proxy:
+    build: ../secrets-proxy
+    image: secrets-proxy:dev
+    container_name: secrets-proxy
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8090:8080"
+    environment:
+      - PROXY_LISTEN_PORT=8080
+      - PROXY_KEY=${PROXY_KEY}
+      - TODOIST_API_TOKEN=${TODOIST_API_TOKEN}
+      - MCP_TOKEN=${MCP_TOKEN}
+      - POLZA_API_KEY=${POLZA_API_KEY}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+      - UPSTREAMS_FILE=/app/upstreams.yaml
+    volumes:
+      - ../secrets-proxy/upstreams.yaml:/app/upstreams.yaml:ro
+    networks:
+      - ai_stack
+
+  # 3. Инфраструктурный прокси (собирается из соседней папки)
+  infra-proxy:
+    build: ../infra-proxy
+    image: infra-proxy:dev
+    container_name: infra-proxy
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - /Users/andrejabramov/.docker/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      - INFRA_PROXY_PORT=${INFRA_PROXY_PORT:-8001}
+      - INFRA_ALLOWED_CONTAINERS=${INFRA_ALLOWED_CONTAINERS}
+      - INFRA_AUDIT_LOGGER_URL=${INFRA_AUDIT_LOGGER_URL:-http://audit-logger:8002}
+      - INFRA_RATE_LIMIT=60
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+    networks:
+      - ai_stack
+    depends_on:
+      - audit-logger
+
+  # 4. Логгер аудита (собирается из соседней папки)
+  audit-logger:
+    build: ../audit-logger
+    image: audit-logger:dev
+    container_name: audit-logger
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8002:8002"
+    volumes:
+      - ./logs:/app/logs
+    environment:
+      - AUDIT_LOGGER_PORT=${AUDIT_LOGGER_PORT:-8002}
+      - AUDIT_LOG_FILE_PATH=${AUDIT_LOG_FILE_PATH:-./logs/audit.jsonl}
+      - AUDIT_MAX_BYTES=${AUDIT_MAX_BYTES:-10485760}
+      - AUDIT_BACKUP_COUNT=${AUDIT_BACKUP_COUNT:-5}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+    networks:
+      - ai_stack
+
+volumes:
+  dsh-data:
+
+networks:
+  ai_stack:
+    external: true
+    name: ai_stack

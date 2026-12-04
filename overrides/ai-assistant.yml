@@ -1,0 +1,31 @@
+services:
+  # Подключаем workspace проекта к агенту
+  docker4ai:
+    volumes:
+      - dsh-data:/root/.dsh
+      - ../ai_assistant:/workspace/ai_assistant:rw
+
+  # Разрешаем infra-proxy управлять контейнерами этого проекта
+  infra-proxy:
+    environment:
+      - INFRA_ALLOWED_CONTAINERS=ai-assistant-backend,ai-assistant-frontend,ai-assistant-db
+
+  # Добавляем сервисы самого проекта в стек
+  ai-assistant-backend:
+    build: ../ai_assistant/backend
+    container_name: ai-assistant-backend
+    networks:
+      - ai_stack
+    depends_on:
+      - secret-proxy
+      - infra-proxy
+
+  ai-assistant-frontend:
+    build: ../ai_assistant/frontend
+    container_name: ai-assistant-frontend
+    ports:
+      - "5173:5173"
+    networks:
+      - ai_stack
+    depends_on:
+      - ai-assistant-backend

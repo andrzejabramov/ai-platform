@@ -1,0 +1,38 @@
+# Каждый upstream: name, target, auth, allow.
+# Proxy пересылает ТОЛЬКО разрешённые методы/пути (защита от SSRF).
+upstreams:
+  - name: todoist
+    target: https://api.todoist.com
+    auth:
+      header: Authorization
+      value: "Bearer ${TODOIST_API_TOKEN}"
+    allow:
+      methods: [GET, POST, PUT, PATCH, DELETE]
+      paths:
+        - "/api/v1/*" # Unified API v1 (по ДЗ)
+        - "/rest/v2/*" # legacy, временно — пока не закрыт Bug 5
+    log_body: false
+
+  - name: mcp
+    target: https://ai-api.neural-university.ru
+    auth:
+      header: Authorization
+      value: "Bearer ${MCP_TOKEN}"
+    allow:
+      methods: [GET, POST]
+      paths:
+        - "/mcp"
+        - "/mcp/*"
+    log_body: false
+
+  - name: polza
+    target: https://polza.ai
+    auth:
+      header: Authorization
+      value: "Bearer ${POLZA_API_KEY}"
+    allow:
+      methods: [GET, POST]
+      paths:
+        - "/api/v1/chat/completions"
+        - "/api/v1/models"
+    log_body: false
