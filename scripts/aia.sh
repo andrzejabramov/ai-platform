@@ -45,29 +45,29 @@ print_info() {
 # Извлечение токена DSH (macOS-safe: без grep -P)
 get_dsh_token() {
     local token=""
-    # Пробуем имя сервиса docker4ai, затем dsh (на случай разных имен в compose)
-    for service in docker4ai dsh; do
-        token=$(docker logs "$service" 2>&1 | grep -oE 'token=[^&[:space:]]+' | head -n 1 | sed 's/token=//' || true)
-        if [ -n "$token" ]; then
-            echo "$token"
-            return 0
-        fi
-    done
+    local dsh_container="${COMPOSE_PROJECT_NAME:-aia-platform}-dsh"
+    token=$(docker logs "$dsh_container" 2>&1 | grep -oE 'token=[^&[:space:]]+' | head -n 1 | sed 's/token=//' || true)
+    if [ -n "$token" ]; then
+        echo "$token"
+        return 0
+    fi
     echo "pending"
 }
 
 # Вывод итогового сообщения после start / attach
 print_startup_message() {
     local project_name="${1:-base}"
+    local offset="${2:-0}"
+    local port=$((3080 + offset))
     local token
     token=$(get_dsh_token)
     
     echo ""
     print_success "Infrastructure started"
     if [ "$token" = "pending" ]; then
-        echo -e "${YELLOW}🔗 DeepSeek Harness: http://127.0.0.1:3080/ (токен появится в логах после инициализации)${NC}"
+        echo -e "${YELLOW}🔗 DeepSeek Harness: http://127.0.0.1:${port}/ (токен появится в логах после инициализации)${NC}"
     else
-        echo -e "🔗 DeepSeek Harness: ${BLUE}http://127.0.0.1:3080/?token=${token}${NC}"
+        echo -e "🔗 DeepSeek Harness: ${BLUE}http://127.0.0.1:${port}/?token=${token}${NC}"
     fi
     echo -e "📂 Workspace: /workspace/${project_name}"
     echo -e "💡 Run '${BLUE}aia dsh-help${NC}' for setup instructions"
@@ -90,6 +90,22 @@ check_project_override() {
 # Команды CLI
 # ==============================================================================
 
+# Расчет и экспорт портов на основе смещения
+export_dsh_env() {
+    local mode="$1"
+    local offset="$2"
+    local proj_name="$3"
+
+    # Базовые порты + смещение
+    export DSH_PORT=$((3080 + offset))
+    export SECRETS_PROXY_PORT=$((8090 + offset))
+    export INFRA_PROXY_PORT=$((8001 + offset))
+    export AUDIT_LOGGER_PORT=$((8002 + offset))
+    
+    # Имя проекта для изоляции контейнеров, сетей и volume
+    export COMPOSE_PROJECT_NAME="$proj_name"
+}
+
 cmd_help() {
     cat << EOF
 ${BLUE}AIA CLI${NC} – управление инфраструктурной оболочкой для AI-агентов
@@ -100,8 +116,8 @@ ${YELLOW}Использование:${NC}
 ${GREEN}Основные команды:${NC}
   start                   Запустить базовую инфраструктуру (без проектов-гостей)
   stop                    Остановить все контейнеры и удалить орфанов
-  attach <project>        Подключить проект-гость (mount + запуск сервисов)
-  detach <project>        Отключить проект-гость и остановить его сервисы
+  attach --path <path>      Подключить проект (монтирование workspace)
+  detach <path>             Отключить проект
   use-creds <project>     Обновить креды в secrets-proxy из .env проекта
   dsh-help                Показать справку по настройке DeepSeek Harness
   help                    Показать эту справку
@@ -110,17 +126,31 @@ ${GREEN}Основные команды:${NC}
 
 ${YELLOW}Примеры:${NC}
   aia start
-  aia attach ai_assistant
-  aia use-creds ai_assistant
-  aia detach ai_assistant
+  aia attach --path /Users/andrejabramov/Desktop/projects/kaiten-api
+  aia attach --path /Users/andrejabramov/Desktop/projects/kaiten-api --mode standalone
+  aia attach --path /Users/andrejabramov/Desktop/projects/kaiten-api --port-offset 1
+  aia detach /Users/andrejabramov/Desktop/projects/kaiten-api
   aia dsh-help
 EOF
 }
 
 cmd_start() {
-    print_info "Запуск базовой инфраструктуры..."
+    local mode="full"
+    local port_offset=0
+
+    while [[ "$#" -gt 0 ]]; do
+        case $1 in
+            --mode|-m) mode="$2"; shift 2 ;;
+            --port-offset|-o) port_offset="$2"; shift 2 ;;
+            *) print_error "Неизвестный аргумент: $1"; exit 1 ;;
+        esac
+    done
+
+    export_dsh_env "$mode" "$port_offset" "aia-platform"
+
+    print_info "Запуск инфраструктуры в режиме: $mode (порт +$port_offset)..."
     docker compose -f "$COMPOSE_FILE" up -d
-    print_startup_message "base"
+    print_startup_message "base" "$port_offset"
 }
 
 cmd_stop() {
@@ -132,29 +162,62 @@ cmd_stop() {
 }
 
 cmd_attach() {
-    if [ $# -lt 1 ]; then
-        print_error "Укажите имя проекта. Использование: aia attach <project>"
+    local path=""
+    local mode="full"
+    local port_offset=0
+
+    # Парсим аргументы
+    while [[ "$#" -gt 0 ]]; do
+        case $1 in
+            --path) path="$2"; shift 2 ;;
+            --mode|-m) mode="$2"; shift 2 ;;
+            --port-offset|-o) port_offset="$2"; shift 2 ;;
+            *) print_error "Неизвестный аргумент: $1"; exit 1 ;;
+        esac
+    done
+
+    if [ -z "$path" ]; then
+        print_error "Укажите путь к проекту. Использование: aia attach --path /полный/путь/к/проекту [--mode full] [--port-offset 0]"
         exit 1
     fi
-    local project="$1"
-    check_project_override "$project"
+
+    # Извлекаем имя проекта из пути (последняя часть)
+    local project_name=$(basename "$path")
     
-    print_info "Подключение проекта: $project..."
-    docker compose -f "$COMPOSE_FILE" -f "$OVERRIDES_DIR/${project}.yml" up -d
-    print_startup_message "$project"
+    # Проверяем, что путь существует
+    if [ ! -d "$path" ]; then
+        print_error "Директория не существует: $path"
+        exit 1
+    fi
+
+    # Экспортируем переменные для docker-compose
+    export_dsh_env "$mode" "$port_offset" "$project_name"
+    export DSH_WORKSPACE_PATH="$path"
+    export DSH_WORKSPACE_NAME="$project_name"
+
+    print_info "Подключение проекта: $project_name"
+    print_info "Режим: $mode (порт +$port_offset)"
+    print_info "Путь монтирования: $path"
+
+    # Подключаем универсальный workspace.yml
+    docker compose -p "$project_name" -f "$COMPOSE_FILE" -f "$OVERRIDES_DIR/workspace.yml" up -d
+    print_startup_message "$project_name" "$port_offset"
 }
 
 cmd_detach() {
-    if [ $# -lt 1 ]; then
-        print_error "Укажите имя проекта. Использование: aia detach <project>"
+    local path="$1"
+    
+    if [ -z "$path" ]; then
+        print_error "Укажите путь к проекту. Использование: aia detach /полный/путь/к/проекту"
         exit 1
     fi
-    local project="$1"
-    check_project_override "$project"
-    
-    print_info "Отключение проекта: $project..."
-    docker compose -f "$COMPOSE_FILE" -f "$OVERRIDES_DIR/${project}.yml" down --remove-orphans
-    print_success "Проект $project отключен"
+
+    # Извлекаем имя проекта из пути
+    local project_name=$(basename "$path")
+
+    print_info "Отключение проекта: $project_name..."
+    docker compose -p "$project_name" -f "$COMPOSE_FILE" -f "$OVERRIDES_DIR/workspace.yml" down --remove-orphans
+    print_success "Проект $project_name отключен"
 }
 
 cmd_use_creds() {
@@ -215,16 +278,19 @@ cmd_dsh_help() {
 }
 
 cmd_url() {
+    # По умолчанию offset 0, но можно передать аргументом: aia url --port-offset 1
+    local port_offset="${1:-0}"
+    local port=$((3080 + port_offset))
     local token
     token=$(get_dsh_token)
     
     if [ "$token" = "pending" ] || [ -z "$token" ]; then
         print_error "Токен ещё не готов. Подожди 10-20 секунд и повтори."
-        print_info "Или проверь логи: docker logs docker4ai 2>&1 | tail -20"
+        print_info "Или проверь логи: docker logs ${COMPOSE_PROJECT_NAME:-aia-platform}-dsh 2>&1 | tail -20"
         exit 1
     fi
     
-    echo "http://127.0.0.1:3080/?token=${token}"
+    echo "http://127.0.0.1:${port}/?token=${token}"
 }
 
 cmd_audit() {
