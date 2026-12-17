@@ -1,4 +1,7 @@
 services:
   dsh:
+    environment:
+      - LANG=en_US.UTF-8
+      - LC_ALL=en_US.UTF-8
     volumes:
       - ${DSH_WORKSPACE_PATH}:/workspace/${DSH_WORKSPACE_NAME}:rw
