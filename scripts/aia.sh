@@ -291,40 +291,112 @@ cmd_start() {
 
 cmd_stop() {
     local force_flag="${FORCE_FLAG:-no}"
-    local stop_mode="all"
+    local stacks_str
+    stacks_str=$(detect_running_stacks)
 
-    local check_result=0
-    # Используем || check_result=$?, чтобы set -e не прервал скрипт при return 1 или 2
-    check_state_or_warn "stop" "$force_flag" || check_result=$?
-
-    if [[ $check_result -eq 1 ]]; then
-        return 0  # Пользователь отменил
-    elif [[ $check_result -eq 2 ]]; then
-        stop_mode="base_only"
+    if [ -z "$stacks_str" ]; then
+        print_info "Нет запущенных стеков AIA."
+        return 0
     fi
 
-    if [[ "$stop_mode" == "base_only" ]]; then
-        print_info "Остановка только базового стека (ai-platform / aia-platform)..."
-        stop_stack "ai-platform"
-        stop_stack "aia-platform"
-    else
-        print_info "Остановка всех контейнеров..."
-        
-        # Сначала останавливаем базовый стек
-        stop_stack "ai-platform"
-        stop_stack "aia-platform"
-        
-        # Затем останавливаем все проектные стеки
-        local stacks_str
-        stacks_str=$(detect_running_stacks)
-        if [ -n "$stacks_str" ]; then
-            for stack in $stacks_str; do
-                if [[ $(classify_stack "$stack") == "project" ]]; then
-                    stop_stack "$stack"
+    local -a base_stacks=()
+    local -a project_stacks=()
+
+    for stack in $stacks_str; do
+        local type=$(classify_stack "$stack")
+        if [[ "$type" == "base" ]]; then
+            base_stacks+=("$stack")
+        else
+            project_stacks+=("$stack")
+        fi
+    done
+
+    local base_count=${#base_stacks[@]}
+    local project_count=${#project_stacks[@]}
+
+    # Режим --force: просто останавливаем всё без вопросов
+    if [[ "$force_flag" == "yes" ]]; then
+        print_info "--force: останавливаем все запущенные стеки"
+        for stack in "${base_stacks[@]}"; do stop_stack "$stack"; done
+        for stack in "${project_stacks[@]}"; do stop_stack "$stack"; done
+        print_success "Инфраструктура остановлена"
+        return 0
+    fi
+
+    # Сценарий 1: Запущены и базовый, и проектные стеки
+    if [[ $base_count -gt 0 ]] && [[ $project_count -gt 0 ]]; then
+        print_warning "Обнаружены работающие проектные и базовый стеки"
+        echo "    Варианты:"
+        echo "    [1] Остановить все стеки (базовый и проектные)"
+        echo "    [2] Остановить только базовый стек"
+        echo "    [3] Отменить"
+        echo ""
+        read -p "    Выбор (1/2/3): " choice
+        case "$choice" in
+            1)
+                for stack in "${base_stacks[@]}"; do stop_stack "$stack"; done
+                for stack in "${project_stacks[@]}"; do stop_stack "$stack"; done
+                ;;
+            2)
+                for stack in "${base_stacks[@]}"; do stop_stack "$stack"; done
+                ;;
+            *)
+                print_error "Отменено"
+                return 0
+                ;;
+        esac
+
+    # Сценарий 2: Запущены только проектные стеки (один или несколько)
+    elif [[ $project_count -gt 0 ]]; then
+        print_warning "Обнаружены работающие проектные стеки:"
+        for stack in "${project_stacks[@]}"; do echo "    - $stack"; done
+        echo ""
+        echo "    Варианты:"
+        echo "    [1] Остановить все проектные стеки"
+        echo "    [2] Остановить конкретный проектный стек"
+        echo "    [3] Отменить"
+        echo ""
+        read -p "    Выбор (1/2/3): " choice
+        case "$choice" in
+            1)
+                for stack in "${project_stacks[@]}"; do stop_stack "$stack"; done
+                ;;
+            2)
+                echo "    Доступные проектные стеки:"
+                local i=1
+                for stack in "${project_stacks[@]}"; do
+                    echo "    [$i] $stack"
+                    i=$((i + 1))
+                done
+                echo ""
+                read -p "    Введите номер стека для остановки: " proj_choice
+                if [[ "$proj_choice" =~ ^[0-9]+$ ]] && [[ $proj_choice -ge 1 ]] && [[ $proj_choice -le $project_count ]]; then
+                    local target_stack="${project_stacks[$((proj_choice - 1))]}"
+                    stop_stack "$target_stack"
+                else
+                    print_error "Неверный выбор. Отменено."
+                    return 0
                 fi
-            done
+                ;;
+            *)
+                print_error "Отменено"
+                return 0
+                ;;
+        esac
+
+    # Сценарий 3: Запущен только базовый стек
+    elif [[ $base_count -gt 0 ]]; then
+        print_warning "Обнаружен работающий базовый стек: ${base_stacks[0]}"
+        echo ""
+        read -p "    Остановить его? (y/N): " choice
+        if [[ "$choice" == "y" || "$choice" == "Y" ]]; then
+            for stack in "${base_stacks[@]}"; do stop_stack "$stack"; done
+        else
+            print_error "Отменено"
+            return 0
         fi
     fi
+
     print_success "Инфраструктура остановлена"
 }
 
