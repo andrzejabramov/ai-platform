@@ -4,7 +4,7 @@
 
 ## 0. Что такое DSH и где он живёт
 
-DSH (контейнер `<project>-dsh`) — веб-интерфейс AI-агента. Он работает в песочнице и видит ТОЛЬКО примонтированный workspace проекта-гостя.
+DSH (контейнер `<project>-dsh`) — веб-интерфейс AI-агента. Он работает в песочнице и видит **ТОЛЬКО** примонтированный workspace проекта-гостя.
 
 **Агент НЕ должен видеть:**
 
@@ -16,11 +16,12 @@ DSH (контейнер `<project>-dsh`) — веб-интерфейс AI-аге
 Всё это — **Trust Boundary**. Если агент просит показать содержимое `.env` или подключить провайдера «настоящим ключом» — это нарушение границы.
 
 **Запрет на монтирование корня инфраструктуры:**
+
 Команда `aia attach --path /путь/к/ai-platform` будет заблокирована с ошибкой, так как это нарушает Trust Boundary (циклическое монтирование).
 
 ## 1. Запустить инфраструктуру и подключить проект
 
-### Вариант A: Только проект (рекомендуется для повседневной работы)
+**Вариант A: Только проект** (рекомендуется для повседневной работы)
 
 ```bash
 aia attach --path /Users/andrejabramov/Desktop/projects/<project_name>
@@ -34,17 +35,17 @@ aia attach --path /Users/andrejabramov/Desktop/projects/<project_name>
 
 В выводе будет строка:
 
-```text
+```
 🔗 DeepSeek Harness: http://127.0.0.1:3080/?token=<...>
 ```
 
 или (если аутентификация отключена):
 
-```text
+```
 🔗 DeepSeek Harness: http://127.0.0.1:3080/
 ```
 
-### Вариант B: Базовый стек + проект (редко, для отладки)
+**Вариант B: Базовый стек + проект** (редко, для отладки)
 
 ```bash
 aia start                    # только базовая инфраструктура ai-platform-*
@@ -75,7 +76,7 @@ docker exec <project_name>-dsh ls -la /workspace/
 
 В UI DSH в настройках workspace укажи путь **ВНУТРИ контейнера**:
 
-```text
+```
 /workspace/<project_name>
 ```
 
@@ -90,17 +91,18 @@ aia attach --path /Users/.../new_project
 
 ## 3. Подключить провайдера LLM
 
-### 3.1 Правильный способ — через secrets-proxy (рекомендуется)
+### 3.1 Правильный способ — через `secrets-proxy` (рекомендуется)
 
 Смысл оболочки: реальный ключ провайдера хранится на хосте в `.env` бандла, а DSH получает только публичный `PROXY_KEY` и адрес прокси.
 
 В настройках провайдера DSH выбери тип **"OpenAI-compatible"** и заполни:
 
-- **Base URL**: `http://secrets-proxy:8090/v1`
-- **API Key**: `<значение PROXY_KEY из .env бандла>`
-- **Model**: `<имя модели, разрешённой в whitelist secrets-proxy>`
+- **Base URL:** `http://secrets-proxy:8090/v1`
+- **API Key:** `<значение PROXY_KEY из .env бандла>`
+- **Model:** `<имя модели, разрешённой в whitelist secrets-proxy>`
 
 **Почему Base URL — имя сервиса, а не 127.0.0.1:**
+
 Контейнеры общаются внутри сети `ai_stack` по DNS-именам сервисов. `127.0.0.1` внутри DSH — это сам DSH, а не прокси.
 
 Реальный ключ провайдера (`POLZA_API_KEY` и др.) подставляет `secrets-proxy` на лету при проксировании запроса. Агент его никогда не видит.
@@ -147,10 +149,10 @@ docker exec <project_name>-dsh python -c "import urllib.request; print(urllib.re
 | `token=pending` в выводе                   | DSH ещё не инициализировался                | Подождать, повторить `aia url`                                                  |
 | URL содержит `?token=no_auth`              | Устаревшая версия CLI                       | Обновить CLI                                                                    |
 | В UI пустой workspace                      | Проект не примонтирован                     | `aia attach --path <path>`, проверить `docker exec <project>-dsh ls /workspace` |
-| 401 / invalid api key                      | Неверный `PROXY_KEY` или креды не загружены | `aia use-creds <project>`, перезапустить `secrets-proxy`                        |
-| 403 / route not allowed                    | Маршрут не в whitelist `secrets-proxy`      | Добавить маршрут в конфиг `secrets-proxy`                                       |
-| Connection refused к `secrets-proxy`       | Прокси не поднят или не в сети `ai_stack`   | Проверить `docker ps`                                                           |
-| 429 / quota exceeded                       | Исчерпана квота провайдера                  | Проверить баланс в кабинете провайдера                                          |
+| `401 / invalid api key`                    | Неверный `PROXY_KEY` или креды не загружены | `aia use-creds <project>`, перезапустить `secrets-proxy`                        |
+| `403 / route not allowed`                  | Маршрут не в whitelist `secrets-proxy`      | Добавить маршрут в конфиг `secrets-proxy`                                       |
+| `Connection refused` к `secrets-proxy`     | Прокси не поднят или не в сети `ai_stack`   | Проверить `docker ps`                                                           |
+| `429 / quota exceeded`                     | Исчерпана квота провайдера                  | Проверить баланс в кабинете провайдера                                          |
 | Агент пишет «задача создана», но её нет    | Галлюцинация успеха                         | Проверить аудит: `aia audit`, сверить реальные вызовы                           |
 | Настройки провайдера сбросились            | Volume `dsh-data` удалён (`down -v`)        | Настроить заново; **НЕ использовать** `down -v` без нужды                       |
 | `aia attach` предупреждает о базовом стеке | Запущен `ai-platform-*`                     | Выбрать вариант 1 (остановить) или использовать `--force`                       |
@@ -181,6 +183,7 @@ aia audit [N]             # последние N событий аудита
 ```
 
 **Глобальный флаг `--force`:**
+
 Автоматически выбирать рекомендуемое действие в интерактивных prompts. Поведение зависит от команды:
 
 - `aia attach --force`: автоматически останавливает базовый стек, если он запущен.
@@ -201,7 +204,7 @@ aia audit [N]             # последние N событий аудита
 
 Если запущено несколько проектов, `aia url` выведет таблицу:
 
-```text
+```
 🔗 Активные DSH-инстансы:
 ┌──────────────────────┬──────────────────────────────────────────────┬────────┐
 │ Проект               │ URL                                          │ Offset │
@@ -245,4 +248,127 @@ docker network prune -f
 
 ```bash
 aia stop --force
+```
+
+## 11. Аудит: внутреннее устройство и обслуживание
+
+> Раздел для разработчика CLI. Пользователю достаточно знать раздел 6.
+
+### 11.1. Где хранятся записи аудита
+
+Файл аудита лежит **на хосте**, а не внутри контейнера. Путь вычисляется динамически из переменной `$BUNDLE_DIR`:
+
+```bash
+$BUNDLE_DIR/logs/audit.jsonl
+```
+
+Где `$BUNDLE_DIR` — родительская директория от `SCRIPT_DIR`, который в свою очередь определяется через `readlink` симлинка `/usr/local/bin/aia`.
+
+**Фактический путь в текущей установке:**
+
+```
+/Users/andrejabramov/Desktop/projects/ai-platform/logs/audit.jsonl
+```
+
+> ⚠️ Существует также файл `audit-logger/logs/audit.jsonl` — это legacy-путь или volume контейнера. Текущая реализация `cmd_audit()` его **не читает**.
+
+### 11.2. Формат записей
+
+Каждая строка файла — отдельный JSON-объект (формат **JSONL** — JSON Lines):
+
+```json
+{"timestamp":"2026-12-03T14:16:24.965755Z","service":null,"action":null,"status":"failure"}
+{"timestamp":"2026-12-03T19:57:11.663583Z","service":null,"action":null,"status":"success"}
+```
+
+Поля:
+
+| Поле        | Тип                        | Описание              |
+| ----------- | -------------------------- | --------------------- |
+| `timestamp` | ISO 8601 с timezone (UTC)  | Время события         |
+| `service`   | string \| null             | Имя сервиса-источника |
+| `action`    | string \| null             | Выполненное действие  |
+| `status`    | `"success"` \| `"failure"` | Результат выполнения  |
+
+### 11.3. Как устроена команда `aia audit`
+
+Внутри скрипта `/usr/local/bin/aia` функция `cmd_audit` работает так:
+
+```bash
+cmd_audit() {
+    local lines="${1:-50}"
+    local log_file="$BUNDLE_DIR/logs/audit.jsonl"
+    if [ ! -f "$log_file" ]; then
+        print_error "Файл аудита не найден: $log_file"
+        exit 1
+    fi
+    echo -e "${BLUE}Последние $lines событий аудита:${NC}"
+    echo ""
+    tail -n "$lines" "$log_file" | while IFS= read -r line; do
+        if command -v jq &> /dev/null; then
+            echo "$line" | jq -c '{timestamp: .timestamp, service: .service, action: .action, status: .status}' 2>/dev/null || echo "$line"
+        else
+            echo "$line"
+        fi
+    done
+}
+```
+
+Ключевые моменты:
+
+- **Дефолтное количество строк — 50** (`${1:-50}`).
+- Если `jq` установлен — вывод форматируется в компактный JSON с нужными полями.
+- Если `jq` отсутствует — выводятся сырые строки.
+- Если файл отсутствует — команда завершается с ошибкой (не создаёт файл автоматически).
+
+### 11.4. Как обнулить журнал аудита
+
+Иногда нужно воспроизвести сценарий «пустого аудита» (например, для тестов). Файл нужно **очистить, но не удалить** — иначе `cmd_audit` выдаст ошибку «Файл аудита не найден».
+
+**Правильный способ (с бэкапом):**
+
+```bash
+# 1. Бэкап
+cp /Users/andrejabramov/Desktop/projects/ai-platform/logs/audit.jsonl \
+   /Users/andrejabramov/Desktop/projects/ai-platform/logs/audit.jsonl.bak
+
+# 2. Очистка (сохраняет сам файл, обнуляет содержимое)
+: > /Users/andrejabramov/Desktop/projects/ai-platform/logs/audit.jsonl
+
+# 3. Проверка
+aia audit
+```
+
+Ожидаемый вывод после очистки:
+
+```
+Последние 50 событий аудита:
+
+(пусто)
+```
+
+**Восстановление из бэкапа:**
+
+```bash
+mv /Users/andrejabramov/Desktop/projects/ai-platform/logs/audit.jsonl.bak \
+   /Users/andrejabramov/Desktop/projects/ai-platform/logs/audit.jsonl
+```
+
+### 11.5. Диагностика пути
+
+Если путь к файлу неизвестен (например, после переноса бандла), определить его можно двумя командами:
+
+```bash
+# 1. Куда ведёт симлинк aia
+ls -la /usr/local/bin/aia
+
+# 2. Реальный путь, который использует скрипт (через bash -x)
+bash -x /usr/local/bin/aia audit 2>&1 | grep -E "audit\.jsonl" | head -3
+```
+
+Пример вывода:
+
+```
++ local log_file=/Users/andrejabramov/Desktop/projects/ai-platform/logs/audit.jsonl
++ tail -n 50 /Users/andrejabramov/Desktop/projects/ai-platform/logs/audit.jsonl
 ```
