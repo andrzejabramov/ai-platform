@@ -22,10 +22,18 @@ cmd_stop() {
         local type
         type=$(classify_stack "$stack")
         if [[ "$type" == "base" ]]; then
-            base_stacks="$base_stacks $stack"
+            if [ -z "$base_stacks" ]; then
+                base_stacks="$stack"
+            else
+                base_stacks="$base_stacks $stack"
+            fi
             base_count=$((base_count + 1))
         else
-            project_stacks="$project_stacks $stack"
+            if [ -z "$project_stacks" ]; then
+                project_stacks="$stack"
+            else
+                project_stacks="$project_stacks $stack"
+            fi
             project_count=$((project_count + 1))
         fi
     done
@@ -91,9 +99,13 @@ cmd_stop() {
                 read -p "    Введите номер стека для остановки: " proj_choice
                 if [[ "$proj_choice" =~ ^[0-9]+$ ]] && [[ $proj_choice -ge 1 ]] && [[ $proj_choice -le $project_count ]]; then
                     local target_stack
-                    target_stack=$(echo "$project_stacks" | tr ' ' '\n' | sed -n "${proj_choice}p")
+                    # ИСПРАВЛЕНИЕ: добавлен grep -v '^$' для фильтрации пустых строк
+                    target_stack=$(echo "$project_stacks" | tr ' ' '\n' | grep -v '^$' | sed -n "${proj_choice}p")
                     if [ -n "$target_stack" ]; then
                         stop_stack "$target_stack"
+                    else
+                        print_error "Не удалось определить стек. Отменено."
+                        return 0
                     fi
                 else
                     print_error "Неверный выбор. Отменено."
