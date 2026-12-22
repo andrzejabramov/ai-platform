@@ -27,9 +27,66 @@ cmd_attach() {
         exit 1
     fi
 
-    # 🛡️ НОВОЕ: Защитный барьер безопасности (сканирование на чувствительные файлы)
-    scan_sensitive_files "$path"
-    if [[ $? -ne 0 ]]; then exit 1; fi
+    # 🛡️ ПРОВЕРКА ЧУВСТВИТЕЛЬНЫХ ФАЙЛОВ И МЕНЮ ВЫБОРА
+    local sensitive_found=false
+    local found_files_list=""
+    
+    for pattern in ".env" ".env.*" "*.pem" "*.key" "*.p12" "*.pfx" "id_rsa*" "*.credentials" "*.secret" ".netrc"; do
+        local matches
+        matches=$(find "$path" -maxdepth 2 -type f -name "$pattern" -not -path "*/.git/*" -not -path "*/node_modules/*" -not -path "*/venv/*" -not -path "*/.venv/*" 2>/dev/null || true)
+        if [ -n "$matches" ]; then
+            sensitive_found=true
+            found_files_list="$found_files_list$matches"$'\n'
+        fi
+    done
+
+    if [ "$sensitive_found" = true ]; then
+        echo ""
+        print_warning "Обнаружены чувствительные файлы в проекте:"
+        echo "$found_files_list" | grep -v '^$' | while IFS= read -r file; do
+            echo "  • $(basename "$file")"
+        done
+        echo ""
+        echo "Доступ к которым может получить агент. Выберите действие:"
+        echo ""
+        echo "  Подкатегория — перенос секретов:"
+        echo "    а) Перенесу вручную (после переноса запустите aia attach --path <path> снова)"
+        echo "    б) Перенести автоматически (выполнит aia vault-store)"
+        echo ""
+        echo "  Основные действия:"
+        echo "    1) Перенести секреты в сейф (рекомендуется, эквивалентно 'б')"
+        echo "    2) Всё равно подключить проект (не рекомендуется)"
+        echo "    3) Отмена"
+        echo ""
+        
+        if [[ "$force_flag" == "yes" ]]; then
+            print_info "--force: автоматически выбран вариант 1 (перенос в сейф)"
+            choice="1"
+        else
+            read -p "    Выбор (а/б/1/2/3): " choice
+        fi
+
+        case "$choice" in
+            а|a)
+                print_info "Прерываю attach. Перенесите секреты вручную и повторите команду."
+                exit 1
+                ;;
+            б|b|1)
+                local proj_name
+                proj_name=$(basename "$path")
+                # Вызываем функцию из lib/secrets.sh
+                cmd_vault_store "$proj_name" "$path"
+                # После успешного vault-store продолжаем attach
+                ;;
+            2)
+                print_warning "Продолжение с риском компрометации секретов..."
+                ;;
+            3|*)
+                print_error "Отменено пользователем."
+                exit 1
+                ;;
+        esac
+    fi
 
     # ПРОВЕРКА СОСТОЯНИЯ ПЕРЕД РАБОТОЙ
     check_state_or_warn "attach" "$force_flag"

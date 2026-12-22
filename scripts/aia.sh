@@ -26,7 +26,8 @@ export SCRIPT_DIR
 source "$SCRIPT_DIR/lib/common.sh"
 source "$SCRIPT_DIR/lib/state.sh"
 source "$SCRIPT_DIR/lib/helpers.sh"
-source "$SCRIPT_DIR/lib/security.sh"  # <-- ДОБАВЛЕНО
+source "$SCRIPT_DIR/lib/security.sh"
+source "$SCRIPT_DIR/lib/secrets.sh"
 
 # Подключение команд
 source "$SCRIPT_DIR/commands/start.sh"
@@ -34,6 +35,8 @@ source "$SCRIPT_DIR/commands/stop.sh"
 source "$SCRIPT_DIR/commands/attach.sh"
 source "$SCRIPT_DIR/commands/detach.sh"
 source "$SCRIPT_DIR/commands/use_creds.sh"
+source "$SCRIPT_DIR/commands/vault_store.sh"  
+source "$SCRIPT_DIR/commands/vault_restore.sh"
 source "$SCRIPT_DIR/commands/dsh_help.sh"
 source "$SCRIPT_DIR/commands/url.sh"
 source "$SCRIPT_DIR/commands/audit.sh"
@@ -82,6 +85,12 @@ main() {
             ;;
         url)
             if [ ${#command_args[@]} -gt 0 ]; then cmd_url "${command_args[@]}"; else cmd_url; fi
+            ;;
+        vault-store)
+            if [ ${#command_args[@]} -ge 2 ]; then cmd_vault_store "${command_args[@]}"; else cmd_vault_store; fi
+            ;;
+        vault-restore)
+            if [ ${#command_args[@]} -ge 2 ]; then cmd_vault_restore "${command_args[@]}"; else cmd_vault_restore; fi
             ;;
         audit)
             if [ ${#command_args[@]} -gt 0 ]; then cmd_audit "${command_args[@]}"; else cmd_audit; fi
